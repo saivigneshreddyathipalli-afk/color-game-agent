@@ -10,10 +10,8 @@ async function logAndScreenshot(page, label) {
   await page.screenshot({ path: `debug-${label.replace(/[^a-z0-9]/gi, '-')}.png` }).catch(() => {});
 }
 
-// Extract target color using React fiber (preferred) or CSS background
 async function extractTargetColor(page) {
   return await page.evaluate(() => {
-    // Method 1: React fiber - find the current target color from game state
     const root = document.getElementById('__next');
     if (root) {
       const fiberKey = Object.keys(root).find(k => k.startsWith('__reactFiber$'));
@@ -28,7 +26,6 @@ async function extractTargetColor(page) {
             try {
               const v = state.queue?.lastRenderedState;
               if (v && typeof v === 'object' && v !== null) {
-                // Look for object with h, s, b keys (the target color)
                 if ('h' in v && 's' in v && 'b' in v) {
                   const h = v.h, s = v.s, b = v.b;
                   if (typeof h === 'number' && typeof s === 'number' && typeof b === 'number' && h >= 0 && h <= 360 && s >= 0 && s <= 100 && b >= 0 && b <= 100) {
@@ -36,7 +33,6 @@ async function extractTargetColor(page) {
                     return;
                   }
                 }
-                // Array of colors?
                 if (Array.isArray(v)) {
                   for (const item of v) {
                     if (item && typeof item === 'object' && 'h' in item && 's' in item && 'b' in item) {
@@ -60,12 +56,10 @@ async function extractTargetColor(page) {
       }
     }
 
-    // Method 2: CSS background of memorization swatch (excluding result screen swatches)
     const allSwatches = document.querySelectorAll('[class*="swatch"], [class*="Stimulus"]');
     let best = null;
     let bestArea = 0;
     for (const el of allSwatches) {
-      // Skip swatches inside the round result screen (they linger in DOM after result disappears)
       if (el.closest('[class*="RoundResult"]')) continue;
       const bg = window.getComputedStyle(el).backgroundColor;
       const m = bg.match(/rgb\((\d+),\s*(\d+),\s*(\d+)\)/);
@@ -80,7 +74,6 @@ async function extractTargetColor(page) {
       }
     }
     if (best) return { ...best, source: 'css' };
-
     return null;
   });
 }
@@ -160,6 +153,17 @@ async function setSlider(page, sliderIndex, targetValue) {
   return true;
 }
 
+async function findGamePage(browser) {
+  const pages = browser.contexts()[0]?.pages() || [];
+  for (const p of pages) {
+    try {
+      const url = p.url();
+      if (url.includes('dialed.gg/color')) return p;
+    } catch { }
+  }
+  return null;
+}
+
 async function startGame(page) {
   console.log('\n[NAVIGATE] Loading game...');
   await page.route('**/*', route => {
@@ -168,7 +172,12 @@ async function startGame(page) {
       route.abort();
     else route.continue();
   });
-  await page.goto('https://dialed.gg/color', { waitUntil: 'domcontentloaded', timeout: 30000 });
+
+  try {
+    await page.goto('https://dialed.gg/color', { waitUntil: 'domcontentloaded', timeout: 30000 });
+  } catch (e) {
+    console.log(`  Navigation issue: ${e.message}`);
+  }
   await sleep(4000);
   await logAndScreenshot(page, 'loaded');
 
@@ -177,8 +186,13 @@ async function startGame(page) {
   await sleep(500);
 
   console.log('[START] Clicking Solo...');
-  await page.locator('button[class*="modeBtn"]').first().click({ timeout: 5000 });
-  console.log('  Done');
+  try {
+    await page.locator('button[class*="modeBtn"]').first().click({ timeout: 5000 });
+    console.log('  Done');
+  } catch (e) {
+    console.log(`  Could not click Solo: ${e.message}`);
+    return false;
+  }
   await sleep(2500);
 
   try {
@@ -188,6 +202,7 @@ async function startGame(page) {
 
   console.log('[WAIT] Waiting for game to start...');
   await sleep(3000);
+  return true;
 }
 
 async function submitGuess(page) {
@@ -205,7 +220,6 @@ async function submitGuess(page) {
 }
 
 async function clickNextRound(page) {
-  // The round result screen has a "go" button to advance
   return await page.evaluate(() => {
     const go = document.querySelector('[class*="RoundResult"][class*="goBtn"]');
     if (go) {
@@ -221,8 +235,7 @@ async function playRound(page, roundNum) {
   console.log(`\n========== ROUND ${roundNum} ==========`);
   await logAndScreenshot(page, `r${roundNum}-start`);
 
-  // ---- MEMORIZE PHASE ----
-  console.log('[MEMORIZE] Waiting for color swatch (memorization phase)...');
+  console.log('[MEMORIZE] Waiting for color swatch...');
   let target = null;
   for (let i = 0; i < 60; i++) {
     target = await extractTargetColor(page);
@@ -230,7 +243,6 @@ async function playRound(page, roundNum) {
       console.log(`  Found after ${(i + 1) * 0.25}s (source: ${target.source})`);
       break;
     }
-    if (i > 0 && i % 20 === 0) console.log(`  Still waiting for color...`);
     await sleep(250);
   }
   if (!target) {
@@ -248,17 +260,16 @@ async function playRound(page, roundNum) {
     console.log(`[COLOR] CSS RGB(${target.r},${target.g},${target.b}) → HSB(${hsb.h}, ${hsb.s}, ${hsb.b})`);
   }
 
-  // ---- INPUT PHASE ----
-  console.log('[TIMER] Waiting for sliders (input phase)...');
+  console.log('[TIMER] Waiting for sliders...');
   let sliders = [];
   for (let i = 0; i < 60; i++) {
     sliders = await findSliderInfos(page);
-    if (sliders.length >= 3) { console.log(`  Sliders found after ${(i + 1) * 0.25}s`); break; }
+    if (sliders.length >= 3) { console.log(`  Sliders after ${(i + 1) * 0.25}s`); break; }
     if (i > 0 && i % 20 === 0) await logAndScreenshot(page, `r${roundNum}-nosliders-${i}s`);
     await sleep(250);
   }
   if (sliders.length < 3) {
-    console.log(`[WARN] Only ${sliders.length} sliders after 15s`);
+    console.log(`[WARN] Only ${sliders.length} sliders`);
     await logAndScreenshot(page, `r${roundNum}-nosliders-final`);
     return false;
   }
@@ -266,7 +277,6 @@ async function playRound(page, roundNum) {
   const before = sliders.map(s => `${s.label}=${s.now}`).join(', ');
   console.log(`  Before: ${before}`);
 
-  // SET SLIDERS
   const vals = [
     { v: Math.round(hsb.h), max: 360 },
     { v: Math.round(hsb.s), max: 100 },
@@ -284,21 +294,18 @@ async function playRound(page, roundNum) {
   const afterStr = after.map(s => `${s.label}=${s.now}`).join(', ');
   console.log(`  After: ${afterStr}`);
 
-  // ---- SUBMIT ----
   console.log('[SUBMIT] Clicking submit...');
   const submitted = await submitGuess(page);
-
   if (!submitted) {
     const goBtn = page.locator('[class*="pickerGo"]');
-    if (await goBtn.count() > 0) { await goBtn.click({ force: true }); submitted = true; }
+    if (await goBtn.count() > 0) { await goBtn.click({ force: true }); }
   }
   console.log(`  Submitted: ${submitted}`);
 
-  // ---- ADVANCE TO NEXT ROUND ----
   await sleep(1000);
 
   if (roundNum < 5) {
-    console.log('[RESULT] Clicking next round button...');
+    console.log('[NEXT] Advancing to next round...');
     let clicked = false;
     for (let i = 0; i < 20; i++) {
       if (await clickNextRound(page)) {
@@ -313,7 +320,7 @@ async function playRound(page, roundNum) {
       console.log('  Trying Playwright locator...');
       try {
         const rb = page.locator('[class*="RoundResult"] button');
-        if (await rb.count() > 0) { await rb.first().click({ force: true }); clicked = true; }
+        if (await rb.count() > 0) { await rb.first().click({ force: true }); }
       } catch {}
     }
     await sleep(800);
@@ -335,29 +342,62 @@ async function getFinalScore(page) {
 
 async function main() {
   console.log('=== DIALED.GG COLOR GAME AGENT ===\n');
-  const browser = await chromium.launch({ headless: false, args: ['--start-maximized'] });
-  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
-  const page = await context.newPage();
-  page.on('pageerror', err => console.log('[PAGE ERROR]', err.message));
 
+  let browser;
+  let ownBrowser = false;
+
+  // Try connecting to existing Chrome via CDP
   try {
-    await startGame(page);
-    let ok = 0;
-    for (let r = 1; r <= 5; r++) {
-      const success = await playRound(page, r);
-      if (success) ok++;
-      else { console.log(`[SKIP] Round ${r} failed, trying next...`); }
+    browser = await chromium.connectOverCDP('http://localhost:9222');
+    console.log('[CONNECT] Connected to running Chrome via CDP');
+    let page = await findGamePage(browser);
+    if (page) {
+      console.log('[CONNECT] Found game tab, taking over...');
+      await page.bringToFront();
+    } else {
+      console.log('[CONNECT] No game tab found, opening new page...');
+      const ctx = browser.contexts()[0];
+      page = await ctx.newPage();
+      const started = await startGame(page);
+      if (!started) { console.log('[FATAL] Could not start game'); return; }
     }
-    const score = await getFinalScore(page);
-    console.log(`\n=== ${ok}/5 rounds completed ===`);
-    console.log(`Score: ${score || 'unknown'}`);
-    await sleep(60000);
-  } catch (err) {
-    console.error('[FATAL]', err.message);
-    await logAndScreenshot(page, 'fatal');
-    await sleep(30000);
+    await runGame(page);
+  } catch (e) {
+    console.log(`[CONNECT] No Chrome with CDP found (${e.message}), launching own browser...`);
+    ownBrowser = true;
+    browser = await chromium.launch({
+      channel: 'chrome',
+      headless: false,
+      args: ['--start-maximized'],
+    });
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    const page = await context.newPage();
+    page.on('pageerror', err => console.log('[PAGE ERROR]', err.message));
+
+    const started = await startGame(page);
+    if (!started) { console.log('[FATAL] Could not start game'); await sleep(30000); return; }
+    await runGame(page);
   }
-  await browser.close();
+
+  if (ownBrowser) {
+    await sleep(60000);
+    await browser.close();
+  }
 }
 
-main().catch(console.error);
+async function runGame(page) {
+  let ok = 0;
+  for (let r = 1; r <= 5; r++) {
+    const success = await playRound(page, r);
+    if (success) ok++;
+    else console.log(`[SKIP] Round ${r} failed`);
+  }
+  const score = await getFinalScore(page);
+  console.log(`\n=== ${ok}/5 rounds completed ===`);
+  console.log(`Score: ${score || 'unknown'}`);
+}
+
+main().catch(err => {
+  console.error('[FATAL]', err.message);
+  process.exit(1);
+});
