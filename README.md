@@ -1,6 +1,6 @@
 # Dialed.gg Color Game Agent 🎨
 
-A Playwright automation agent that scores **50/50** on the [Dialed.gg](https://dialed.gg/color) color memory game (Easy mode).
+A Playwright automation agent that scores **50/50** on the [Dialed.gg](https://dialed.gg/color) color memory game.
 
 ## Quick Start
 
